@@ -10,6 +10,11 @@
 // renderer.js から参照できるよう window に公開する（型は types/globals.d.ts の Window.RELEASE_NOTES）。
 window.RELEASE_NOTES = [
   {
+    version: '0.1.26',
+    date: '2026-12-01',
+    items: [{ type: 'fix', text: 'ブラウザ版で起動直後に419エラーになる問題を修正' }]
+  },
+  {
     version: '0.1.25',
     date: '2026-11-27',
     items: [

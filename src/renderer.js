@@ -960,7 +960,11 @@ function handleLoginRequired() {
 // ※「文字列なら全部ログイン切れ」にはできない: getTotal は正常時も JSON の文字列（"8.00"、
 //   日報の無い日は ""）を返すため（2026-11-26 実測）。画面側は JSON 解析後の値しか持たないので、
 //   HTML の特徴で判定する。空の本文などで更新系が成功扱いになる問題は isBizOk 側で防ぐ。
+// 419（CSRF トークン不一致＝ページの有効期限切れ）は本文に関係なくログイン切れとする。セッションが
+// 切れた後の POST はログイン画面へ転送される前に CSRF チェックで弾かれて 419 になる。要求は処理されて
+// いないため、再ログイン後に送り直しても二重登録にはならない（main.js の isLoginBounce と同じ基準）。
 function isLoginResponse(result) {
+  if (result.status === 419) return true;
   return (
     typeof result.data === 'string' &&
     result.status >= 200 &&

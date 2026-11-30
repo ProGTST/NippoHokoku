@@ -185,7 +185,8 @@ function proxyToRkanri(endpoint, bodyStr) {
 }
 
 // getTantoList 全件を取得し、ログイン切れとサーバー障害を区別して返す。
-// 判定基準は API 中継の isLoginBounce と同じ（2xx/3xx かつ JSON でない＝ログイン画面へ弾かれた）。
+// 判定基準は API 中継の isLoginBounce と同じ（2xx/3xx かつ JSON でない＝ログイン画面へ弾かれた、
+// または 419＝セッション切れで CSRF チェックに弾かれた）。
 // 返り値: 成功 { list }／ログイン切れ { error: 'login' }／
 //         サーバー障害（4xx/5xx・通信エラー status 0・JSON だが配列でない）{ error: 'server', message }。
 async function proxyGetTantoList() {
@@ -342,8 +343,14 @@ function tryParseJson(text) {
 // セッション切れは「最終的に 2xx でログイン HTML（JSON でない）」として返る
 // （追従されずに 3xx のまま返った場合もログインへのリダイレクトとみなす）。
 // 4xx/5xx（504 のゲートウェイ HTML 等）や通信エラー（status 0）は含めない。
+// ただし 419（CSRF トークン不一致＝ページの有効期限切れ）はログイン切れとして扱う。PC 再起動などで
+// rkanri のセッションと XSRF-TOKEN Cookie（約 2 時間で期限切れ）が失われると、POST はログイン画面へ
+// 転送される前に CSRF チェックで 419 になり、419 の応答では XSRF-TOKEN が補充されないため、
+// 画面を読み込み直す（サイレント SSO）まで 419 が続く。419 は要求が処理される前に弾かれた応答なので、
+// 再ログイン後に送り直しても二重登録にはならない。応答本文は JSON（{"message":"CSRF token mismatch."}）
+// のこともあるため、本文の形式に関係なく状態コードで判定する。renderer の isLoginResponse と同じ基準。
 function isLoginBounce(pr, parsed) {
-  return !parsed.ok && pr.status >= 200 && pr.status < 400;
+  return pr.status === 419 || (!parsed.ok && pr.status >= 200 && pr.status < 400);
 }
 
 // ブラウザ表示モードの API 中継。ログイン画面へ弾かれた応答（isLoginBounce）のときだけ
