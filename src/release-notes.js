@@ -12,7 +12,10 @@ window.RELEASE_NOTES = [
   {
     version: '0.1.26',
     date: '2026-12-01',
-    items: [{ type: 'fix', text: 'ブラウザ版で起動直後に419エラーになる問題を修正' }]
+    items: [
+      { type: 'fix', text: 'ブラウザ版で起動直後に419エラーになる問題を修正' },
+      { type: 'fix', text: '長時間放置した後に自動でログインし直すように修正' }
+    ]
   },
   {
     version: '0.1.25',

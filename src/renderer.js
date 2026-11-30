@@ -490,8 +490,9 @@ async function tryEnter(silent) {
       }
       if (id.error === 'api') {
         // 担当者マスタの取得失敗（通信・HTTP・業務エラー）。照合不可ではないので手動入力へ回さない
-        // （ログイン切れの場合は callApi 内で認証画面へ戻し済み）。
-        showLoginError(API_FAIL_MSG);
+        // （ログイン切れの場合は callApi 内で認証画面へ戻し済み）。ログイン切れで画面を読み込み直して
+        // 自動ログイン中（handleLoginRequired が webReady を落とす）は、失敗の文言を出さない。
+        if (webReady) showLoginError(API_FAIL_MSG);
         return;
       }
       // 第1フェーズ失敗 → 第2フェーズ（ユーザーID手動入力）へ誘導。
@@ -941,16 +942,34 @@ async function execApi(endpoint, body) {
 }
 
 // ログイン切れを検出した時の共通処理（認証画面へ戻し、ログインを案内する）。
+// デスクトップ版で埋め込みの画面が日報システムのページに留まったままセッションが切れた（2 時間以上
+// 放置して 419 になった等）ときは、その画面を読み込み直す。読み込み直すと保存済みの Microsoft の
+// ログイン情報で自動ログインが進み、読み込み完了（did-stop-loading → tryEnter）で日報一覧へ自動で戻る
+// （起動時の自動ログインと同じ流れ）。読み込み直さないと、ページが古いまま「日報一覧へ」を押しても
+// 同じ 419 になり、認証画面から抜けられない。自動ログインできずに再びログイン切れになった場合に
+// 読み込みを繰り返さないよう、自動の読み込み直しは一定時間内に 1 回までとする。
+const LOGIN_RELOAD_INTERVAL_MS = 60000;
+let lastLoginReloadAt = 0;
 function handleLoginRequired() {
   setConn('warn', 'セッション切れ');
   setStatus('ログインが必要です');
+  const autoReload =
+    !IS_BROWSER && isTargetUrl() && Date.now() - lastLoginReloadAt > LOGIN_RELOAD_INTERVAL_MS;
   toast(
     IS_BROWSER
       ? 'ログインが必要です。「SSO認証」からログインしてください。'
-      : 'ログインが必要です。認証画面でログインしてください。',
+      : autoReload
+        ? 'ログインの有効期限が切れたため、ログインし直しています…'
+        : 'ログインが必要です。認証画面でログインしてください。',
     'ng'
   );
   showAuth();
+  if (autoReload) {
+    lastLoginReloadAt = Date.now();
+    webReady = false;
+    setConn('warn', 'ログインし直しています…');
+    rk.reload();
+  }
 }
 
 // ログイン画面へ弾かれた応答か。リダイレクト追従後の 2xx/3xx でログイン HTML が返った場合だけを
