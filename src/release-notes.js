@@ -14,7 +14,8 @@ window.RELEASE_NOTES = [
     date: '2026-12-02',
     items: [
       { type: 'improve', text: '担当者を楽々販売と同じ判定で自動表示（ID入力は不要に）' },
-      { type: 'fix', text: '名称4が未登録の人もログインできるように修正' }
+      { type: 'fix', text: '名称4が未登録の人もログインできるように修正' },
+      { type: 'fix', text: '個別変更を中断しても入力内容が残るように修正' }
     ]
   },
   {

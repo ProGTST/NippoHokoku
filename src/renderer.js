@@ -1917,8 +1917,11 @@ async function runBulk(label, items, task, keyOf) {
         retryFailed = r !== 'cancel' && r != null && r !== 'skip' && !isBizOk(r);
       }
     }
-    if (r === 'cancel' || (bulkCancelRequested && r != null && r !== 'skip' && !isBizOk(r))) {
-      // 待っている間に中断された（この項目は未処理）
+    // 待っている間に中断された（この項目は未処理）。未処理と言えるのは、業務エラー（日報システムが
+    // 受け付けなかった）のまま送り直さなかった場合だけ。HTTP エラー（504 等）や status の無い応答は
+    // 日報システム側で処理済みのことがあるため、中断中でも「失敗」に数える（未処理として案内すると、
+    // 再実行で二重登録になり得る）。中断はループ先頭の判定で止める。
+    if (r === 'cancel' || (bulkCancelRequested && isRetryableBizError(r))) {
       res.canceled = items.length - i;
       break;
     }
@@ -3438,8 +3441,9 @@ async function doBulkIndivInner() {
     },
     (j) => String(j.e.nippoCd)
   );
-  // 全件成功時のみ閉じる。失敗・中断がある場合は編集内容を残し、失敗行だけ再実行できるようにする
-  if (!res.ng && !res.aborted) closeModal('bulkEditModal');
+  // 全件成功時のみ閉じる。失敗・中断・未処理がある場合は編集内容を残し、残りの行だけ再実行できるようにする
+  // （中断で閉じると、まだ送っていない行の入力内容が失われるため）
+  if (!res.ng && !res.aborted && !res.canceled && !res.limited) closeModal('bulkEditModal');
   // モーダルを開いたままにする場合、一括変更・一括置換タブは bulkRows（開いた時点の値）から
   // 全項目を送るため、成功した個別変更を反映しておかないと元の値に戻してしまう
   else if (res.ok) applyIndivSentToBulkRows();
