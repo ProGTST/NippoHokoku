@@ -580,16 +580,24 @@ const TANTO_UNKNOWN_MSG =
 
 // ---- ブラウザ表示版の認証フロー -------------------------------------------
 // 起動時: /api/whoami で本人を確認 → 確定していれば一覧へ、未ログインならログインボタン表示。
+// 「↻ 再読込」の連打で確認を重ねて送らないよう、実行中は何もしない。
+let browserBootInFlight = false;
 async function browserBoot() {
-  showAuth();
-  let who;
+  if (browserBootInFlight) return;
+  browserBootInFlight = true;
   try {
-    who = await apiGet('/api/whoami');
-  } catch (e) {
-    reportBrowserApiError(e); // 未ログイン扱いにせず、原因（再読み込みが必要等）を示す
-    return;
+    showAuth();
+    let who;
+    try {
+      who = await apiGet('/api/whoami');
+    } catch (e) {
+      reportBrowserApiError(e); // 未ログイン扱いにせず、原因（再読み込みが必要等）を示す
+      return;
+    }
+    await browserHandleWhoami(who);
+  } finally {
+    browserBootInFlight = false;
   }
-  await browserHandleWhoami(who);
 }
 
 // 「ログイン」押下: main が SSO ウィンドウを開き、完了後に本人を返す。
@@ -3921,10 +3929,16 @@ function wire() {
   $('btnReload').addEventListener('click', () => {
     // ブラウザ表示版は webview を持たないため、ログイン担当者に戻して（参照のみも解除）一覧を取り直す
     // （デスクトップ版と同じく「↻ 再読込」でログイン担当者へ戻る仕様にそろえる）
+    // 認証画面（担当者を特定できなかった等）では、本人の確認（/api/whoami）をやり直す
+    // （案内文「↻ 再読込を押してもう一度お試しください」をデスクトップ版と同じ操作で済ませるため）。
     if (IS_BROWSER) {
       if (document.body.classList.contains('app')) {
         restoreLoginTanto();
         loadList();
+      } else {
+        clearLoginError();
+        setConn('warn', '確認中…');
+        browserBoot();
       }
       return;
     }
