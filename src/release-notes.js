@@ -10,6 +10,11 @@
 // renderer.js から参照できるよう window に公開する（型は types/globals.d.ts の Window.RELEASE_NOTES）。
 window.RELEASE_NOTES = [
   {
+    version: '0.1.29',
+    date: '2026-12-02',
+    items: [{ type: 'improve', text: 'ブラウザ版のタブ・ブックマークにアプリのアイコンを表示' }]
+  },
+  {
     version: '0.1.28',
     date: '2026-12-02',
     items: [

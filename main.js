@@ -566,6 +566,7 @@ function localContentType(name) {
   if (name.endsWith('.js')) return 'text/javascript; charset=utf-8';
   if (name.endsWith('.css')) return 'text/css; charset=utf-8';
   if (name.endsWith('.png')) return 'image/png';
+  if (name.endsWith('.webmanifest')) return 'application/manifest+json; charset=utf-8';
   return 'application/octet-stream';
 }
 function hostOf(req) {
@@ -659,12 +660,12 @@ function startLocalServer() {
         return serveLocalFile(res, 'release-notes.js');
       if (req.method === 'GET' && pathname === '/styles.css')
         return serveLocalFile(res, 'styles.css');
-      if (req.method === 'GET' && pathname === '/icon.png') return serveLocalFile(res, 'icon.png');
-      if (req.method === 'GET' && pathname === '/favicon.ico') {
-        res.writeHead(204);
-        res.end();
-        return;
-      }
+      // アイコン（タブ・ブックマーク・「ホーム画面に追加」用。index.html の link と manifest から参照）。
+      // 画面の link を読まずに /favicon.ico を直接取りに来るブラウザ・ブックマーク用にも同じ画像を返す。
+      if (req.method === 'GET' && (pathname === '/icon.png' || pathname === '/favicon.ico'))
+        return serveLocalFile(res, 'icon.png');
+      if (req.method === 'GET' && pathname === '/manifest.webmanifest')
+        return serveLocalFile(res, 'manifest.webmanifest');
 
       // API（rkanri への proxy ＋ 本人特定/ログイン）
       if (pathname.startsWith('/api/')) {

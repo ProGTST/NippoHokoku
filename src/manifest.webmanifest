@@ -1,0 +1,17 @@
+{
+  "name": "日報入力",
+  "short_name": "日報入力",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f4f5f7",
+  "theme_color": "#12263a",
+  "icons": [
+    {
+      "src": "icon.png",
+      "sizes": "500x500",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}
