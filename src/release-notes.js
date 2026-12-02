@@ -10,6 +10,11 @@
 // renderer.js から参照できるよう window に公開する（型は types/globals.d.ts の Window.RELEASE_NOTES）。
 window.RELEASE_NOTES = [
   {
+    version: '0.1.27',
+    date: '2026-12-02',
+    items: [{ type: 'fix', text: '名称4が未登録の人もログインできるように修正' }]
+  },
+  {
     version: '0.1.26',
     date: '2026-12-01',
     items: [

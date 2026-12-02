@@ -385,6 +385,53 @@ function matchTantoByLocal(list, local) {
   );
 }
 
+// 楽々販売の日報入力ページの HTML から、ログインした本人の担当者を取り出す。rkanri はログイン中の
+// 利用者に合わせて、ページの初期データ（インラインスクリプトの `tanto: 'P-000184', tantoName: '…'`）を
+// サーバー側で書き込んで返す（renderer の PAGE_TANTO_PROBE と同じ判定）。取れなければ null。
+function extractPageTanto(html) {
+  const c = String(html || '').match(/\btanto\s*:\s*['"](P-\d{6})['"]/);
+  if (!c) return null;
+  const n = String(html).match(/\btantoName\s*:\s*['"]([^'"]*)['"]/);
+  return { code: c[1], name: n ? n[1] : '' };
+}
+// persist:rkanri のセッションで日報入力ページを GET し、本人の担当者を返す（取れなければ null）。
+function fetchPageTanto() {
+  return new Promise((resolve) => {
+    let req;
+    try {
+      req = net.request({
+        method: 'GET',
+        url: RK_ORIGIN + '/kanri/nippo',
+        session: session.fromPartition(RK_PARTITION),
+        useSessionCookies: true
+      });
+    } catch (e) {
+      console.error('[nippo] 日報入力ページの取得に失敗:', (e && e.message) || e);
+      resolve(null);
+      return;
+    }
+    /** @type {Buffer[]} */
+    const chunks = [];
+    req.on('response', (resp) => {
+      resp.on('data', (ch) => chunks.push(Buffer.from(ch)));
+      resp.on('end', () => {
+        const hit =
+          resp.statusCode === 200 ? extractPageTanto(Buffer.concat(chunks).toString('utf8')) : null;
+        if (!hit)
+          console.error(
+            `[nippo] 日報入力ページから担当者を読み取れませんでした（状態コード ${resp.statusCode}。名称4 照合で判定します）`
+          );
+        resolve(hit);
+      });
+    });
+    req.on('error', (e) => {
+      console.error('[nippo] 日報入力ページの取得に失敗:', (e && e.message) || e);
+      resolve(null);
+    });
+    req.end();
+  });
+}
+
 // ブラウザ表示モードの本人特定（renderer の resolveLoginTanto と同一ロジック）。
 // ①メール→名称4 照合 → ②永続化 userId で名称4 再照合 → ③手動入力へ誘導。
 // 返り値: 成功 { code, name, identitySaved }／未ログイン { error: 'login' }／照合不可 { error: 'manual' }／
@@ -398,6 +445,10 @@ async function resolveWhoami() {
     return { error: 'server', message: r.message };
   }
   if (!r.list) return { error: 'login' }; // rkanri 未ログイン（要 対話ログイン）
+  // ⓪ 楽々販売が日報入力ページに書き込んだ本人の担当者を最優先で使う（renderer の readPageTanto と同じ）。
+  //    名称4 が未登録の人もログインできるようにするため。読み取れなければ名称4 照合（①〜③）へ。
+  const page = await fetchPageTanto();
+  if (page) return { code: page.code, name: page.name };
   const list = r.list;
   // ① SSO自動照合: 今回ログインのメール（@ より前）＝名称4
   if (capturedEmail) {

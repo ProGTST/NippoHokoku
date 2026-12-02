@@ -466,6 +466,35 @@ function updateHeaderTitle() {
 let enterInFlight = false; // tryEnter の多重起動防止（did-stop-loading が複数回発火するため）
 let forcedReauthTried = false; // サイレントSSO＋永続情報なし時の強制再認証は一度だけ
 
+// 楽々販売の日報入力ページの初期データ（インラインスクリプトの `tanto: 'P-000184', tantoName: '…'`）
+// から、ログインした本人の担当者コードと担当者名を読み取る。rkanri がログイン中の利用者に合わせて
+// サーバー側で書き込む値（main.js の extractPageTanto と同じ判定）。
+const PAGE_TANTO_PROBE = `(() => {
+  for (const s of Array.from(document.scripts)) {
+    if (s.src) continue;
+    const t = s.textContent || '';
+    const c = t.match(/\\btanto\\s*:\\s*['"](P-\\d{6})['"]/);
+    if (!c) continue;
+    const n = t.match(/\\btantoName\\s*:\\s*['"]([^'"]*)['"]/);
+    return { code: c[1], name: n ? n[1] : '' };
+  }
+  return null;
+})()`;
+// 読み取れたら { code, name }、読み取れなければ null（名称4 照合へ進む）。
+async function readPageTanto() {
+  if (IS_BROWSER || !isTargetUrl()) return null;
+  try {
+    const r = await rk.executeJavaScript(PAGE_TANTO_PROBE);
+    if (r && /^P-\d{6}$/.test(String(r.code || ''))) return { code: r.code, name: r.name || '' };
+    console.error(
+      '[nippo] 楽々販売のページから担当者を読み取れませんでした（名称4 照合で判定します）'
+    );
+  } catch (e) {
+    console.error('[nippo] 楽々販売のページの読み取りに失敗:', (e && e.message) || e);
+  }
+  return null;
+}
+
 async function tryEnter(silent) {
   if (!webReady) {
     if (!silent) toast('埋め込みブラウザの準備中です。少し待って再度お試しください。', 'ng');
@@ -540,6 +569,14 @@ async function enterWithTanto(code, name) {
 //       ③どちらも不可なら手動入力へ誘導（{ error: 'manual', email }）。
 //       ・メールも永続情報も無い純初回のみ、一度だけ強制再認証（{ error: 'reauth' }）。
 async function resolveLoginTanto() {
+  // ⓪ 楽々販売（rkanri）が日報入力ページに書き込んだ本人の担当者を読み取る（最優先）。
+  //    rkanri はログインした人の担当者を自前で判定し、ページの初期データ（tanto / tantoName）に
+  //    入れて返す（2026-12-02 確認。担当者マスタの名称4 が空欄の人でも本人のコードが入る）。
+  //    名称4 照合だと名称4 が未登録の人（全 75 件中 21 件）がログインできないため、楽々販売と同じ
+  //    判定結果を使う。読み取れない場合だけ、以下の名称4 照合（①〜③）に進む。
+  const page = await readPageTanto();
+  if (page) return page;
+
   // 今回ログインのメール（対話ログイン時に main が捕捉。サイレントSSOでは null）
   const email = await getCapturedEmailSafe();
 
