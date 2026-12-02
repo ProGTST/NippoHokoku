@@ -160,7 +160,7 @@ function initSelects() {
   sinchoku.value = '順調'; // 既定値
 }
 
-// <input type="date"> 用に yyyy-mm-dd を返す（当日 +offset）。
+// 日付ピッカー（makePicker の隠し項目）用に yyyy-mm-dd を返す（当日 +offset）。
 function fmtDate(offsetDays) {
   const d = new Date();
   d.setDate(d.getDate() + offsetDays);
@@ -169,14 +169,14 @@ function fmtDate(offsetDays) {
   return `${d.getFullYear()}-${mo}-${da}`;
 }
 
-// 任意の日付表記（yyyy/m/d または yyyy-mm-dd）を input[type=date] 用 yyyy-mm-dd に変換。
+// 任意の日付表記（yyyy/m/d または yyyy-mm-dd）を日付ピッカーの値（yyyy-mm-dd）に変換。
 function toInputDate(s) {
   const m = String(s || '').match(/(\d{4})\D(\d{1,2})\D(\d{1,2})/);
   if (!m) return '';
   return `${m[1]}-${String(m[2]).padStart(2, '0')}-${String(m[3]).padStart(2, '0')}`;
 }
 
-// input[type=date] の値（yyyy-mm-dd）を API 送信用 yyyy/m/d（ゼロ埋めなし）に変換。
+// 日付ピッカーの値（yyyy-mm-dd）を API 送信用 yyyy/m/d（ゼロ埋めなし）に変換。
 function toApiDate(s) {
   const m = String(s || '').match(/(\d{4})\D(\d{1,2})\D(\d{1,2})/);
   if (!m) return '';
@@ -596,13 +596,16 @@ function warnIdentityNotSaved(who) {
 }
 // 担当者マスタ全件から、入力値と「名称4（ユーザーID）」または「担当者コード（key）」が一致する担当者を探す
 // （大文字小文字・前後の空白は無視。main.js の findTantoByInput と同じ判定）。
-// 返り値: { code, name }（該当あり）/ null（該当なし）/ { error: 'api' }（マスタ取得失敗）。
+// 返り値: { code, name }（該当あり）/ null（該当なし）/ { error: 'api' }（マスタ取得失敗）/
+//         { error: 'login' }（ログイン切れ。callApi が認証画面へ戻してトーストで案内済み）。
 async function lookupTantoByInput(input) {
   const v = String(input || '')
     .trim()
     .toLowerCase();
   if (!v) return null;
   const r = await callApi('getTantoList', { svalue: '' }, '担当者の確認', true);
+  // callApi が null を返し、理由（lastApiFailure）が空ならログイン切れ（handleLoginRequired 済み）
+  if (!r && !lastApiFailure) return { error: 'login' };
   if (!r || !Array.isArray(r.data)) return { error: 'api' };
   const norm = (x) =>
     String(x || '')
@@ -709,6 +712,9 @@ async function submitManualId() {
     return;
   }
   const hit = await lookupTantoByInput(uid);
+  // ログイン切れ: 認証画面へ戻してログインし直し中（案内はトースト）。取得失敗の文言は出さない
+  // （通信障害と誤解させないため）。ログインし直した後にもう一度「再認証」を押せば照合できる。
+  if (hit && 'error' in hit && hit.error === 'login') return;
   if (hit && 'error' in hit) {
     showLoginError(API_FAIL_MSG);
     return;
@@ -1416,7 +1422,6 @@ function applyListFilter() {
   renderTableInto($('listTable'), 'getNippoList', currentNippoList, openEditModal, true);
 }
 
-// 絞り込みツールバーの条件をすべてクリアして再フィルタする。
 // 案件コードセルのフィルターボタン。押すと絞り込み条件の「案件コード」にその値を入れて絞り込む
 // （行クリックの編集・選択は発火させない）。参照のみモードでも使える（表示の絞り込みのみのため）。
 function buildCodeFilterButton(code) {
@@ -1437,6 +1442,7 @@ function buildCodeFilterButton(code) {
   return b;
 }
 
+// 絞り込みツールバーの条件をすべてクリアして再フィルタする。
 function clearFieldFilters() {
   ['fCode', 'fTorihiki', 'fAnken', 'fNaiyo', 'fShinchoku', 'fSonota'].forEach((id) =>
     setVal(id, '')
@@ -2888,12 +2894,6 @@ function buildBeforeControl(f, container) {
     el.value = first[f.col] || f.options[0];
     el.disabled = true;
     container.appendChild(el);
-  } else if (f.type === 'text') {
-    const el = document.createElement('input');
-    el.type = 'text';
-    el.value = first[f.col] || '';
-    el.readOnly = true;
-    container.appendChild(el);
   } else if (f.type === 'textarea') {
     const el = document.createElement('textarea');
     el.rows = 3;
@@ -2951,13 +2951,6 @@ function buildAfterControl(f, container) {
     f.options.forEach((o) => el.appendChild(new Option(o, o)));
     el.value = first[f.col] || f.options[0];
     el.addEventListener('change', markDirty);
-    container.appendChild(el);
-    bulkAfterEls[f.key] = el;
-  } else if (f.type === 'text') {
-    const el = document.createElement('input');
-    el.type = 'text';
-    el.value = first[f.col] || '';
-    el.addEventListener('input', markDirty);
     container.appendChild(el);
     bulkAfterEls[f.key] = el;
   } else if (f.type === 'textarea') {
@@ -3416,9 +3409,9 @@ function buildBulkIndivGrid() {
 }
 
 // 個別変更のコントロールに変更検知を付ける。初期値と異なる間だけ薄赤（bi-changed）にする。
-/** @param {any} el */
 // 送信に成功した後は resetIndivBase() で基準値を送信後の値に置き換え、薄赤を外す。
 // 日付ピッカーは隠し項目の代わりにボタンへ薄赤を付ける。作業時間は "8" と "8.00" を同じ値とみなす。
+/** @param {any} el */
 function wireIndivChange(el) {
   let initial = el.value;
   const target = el.picker ? el.picker.btn : el;
@@ -3784,7 +3777,6 @@ function updateBtns() {
   return ['btnUpdate', 'btnUpdateLogin'].map((id) => $(id)).filter(Boolean);
 }
 
-// フッターに現在のバージョンを表示する（更新ボタンの右／ログイン・日報一覧の両方）。
 // ---- 更新内容のお知らせ（ヘッダーのベルマーク） ------------------------------
 // 内容は release-notes.js の window.RELEASE_NOTES。最新の更新内容をまだ開いていなければベルに赤い点を出す。
 // 既読の記録はこの端末のブラウザ保存領域（localStorage）に持つ（使えない環境では毎回赤い点を出す）。
@@ -3888,6 +3880,7 @@ function openNotice() {
 }
 
 let currentVersion = ''; // 現在のバージョン（お知らせで「ご利用中」を示すため）
+// フッターに現在のバージョンを表示する（更新ボタンの右／ログイン・日報一覧の両方）。
 function setVersionLabel(v) {
   if (!v) return;
   currentVersion = String(v);
