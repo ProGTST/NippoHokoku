@@ -369,7 +369,7 @@ async function proxyWithWarmup(endpoint, bodyStr) {
   return { pr, data: parsed.value };
 }
 
-// getTantoList 全件から、指定ローカル値（メールの @ より前 or 手動ユーザーID）＝名称4 の行を探す。
+// getTantoList 全件から、指定ローカル値（メールの @ より前 or 前回確定したユーザーID）＝名称4 の行を探す。
 function matchTantoByLocal(list, local) {
   local = String(local || '')
     .trim()
@@ -433,8 +433,8 @@ function fetchPageTanto() {
 }
 
 // ブラウザ表示モードの本人特定（renderer の resolveLoginTanto と同一ロジック）。
-// ①メール→名称4 照合 → ②永続化 userId で名称4 再照合 → ③手動入力へ誘導。
-// 返り値: 成功 { code, name, identitySaved }／未ログイン { error: 'login' }／照合不可 { error: 'manual' }／
+// ⓪楽々販売のページの担当者 → ①メール→名称4 照合 → ②永続化 userId で名称4 再照合。
+// 返り値: 成功 { code, name, identitySaved }／未ログイン { error: 'login' }／特定できない { error: 'notfound' }／
 //         サーバー障害 { error: 'server', message }（画面でエラー表示する。対話ログインへは進めない）。
 // identitySaved=false は identity.json の保存失敗（画面で利用者に知らせる）。
 async function resolveWhoami() {
@@ -464,11 +464,11 @@ async function resolveWhoami() {
       return { code: hit.key, name: hit['名称1'] || '', identitySaved: ok };
     }
   }
-  // ② 永続化 userId（前回SSO/手動の確定値）で現在のマスタを再照合
-  // 使うのは「今回のメールが取れない」「保存済み email が空（どのメールで確定したか不明。
-  // メール無しで手動確定した人が毎回手動入力にならないよう許可）」「今回のメールと保存済み email が
-  // 同じ（大文字小文字は無視）」のいずれかの場合だけ。今回のメールが保存済みと異なるのは、同じ PC で
-  // 別人がログインした場合であり、②を使うと前の人として入ってしまうため③（手動入力）へ回す。
+  // ② 永続化 userId（前回確定した値）で現在のマスタを再照合
+  // 使うのは「今回のメールが取れない」「保存済み email が空（どのメールで確定したか不明）」
+  // 「今回のメールと保存済み email が同じ（大文字小文字は無視）」のいずれかの場合だけ。今回のメールが
+  // 保存済みと異なるのは、同じ PC で別人がログインした場合であり、②を使うと前の人として入って
+  // しまうため使わない（特定できない扱いにする）。
   const saved = readIdentity();
   const sameAccount =
     !capturedEmail ||
@@ -486,32 +486,8 @@ async function resolveWhoami() {
       return { code: hit.key, name: hit['名称1'] || '', identitySaved: ok };
     }
   }
-  // ③ 自動照合できず → 手動入力へ（rkanri にはログイン済み）
-  return { error: 'manual' };
-}
-
-// 第2フェーズ: 手動入力したユーザーIDで本人を確定する。
-// 成功時は手動ユーザーIDを含めて永続化し（次回以降の自動認証）、{ code, name, identitySaved } を返す。
-// 該当なしは { error: 'notfound' }、rkanri 未ログインは { error: 'login' }、
-// サーバー障害は { error: 'server', message }。
-async function handleManualLogin(userId) {
-  const r = await ensureRkanriSession();
-  if (r.error === 'server') {
-    console.error('[nippo] manual-login: 担当者一覧を取得できません:', r.message);
-    return { error: 'server', message: r.message };
-  }
-  if (!r.list) return { error: 'login' };
-  const list = r.list;
-  const hit = matchTantoByLocal(list, userId);
-  if (!hit) return { error: 'notfound' };
-  const id = {
-    email: capturedEmail || '',
-    code: hit.key,
-    name: hit['名称1'] || '',
-    userId: String(userId).trim()
-  };
-  const ok = writeIdentity(id);
-  return { code: id.code, name: id.name, identitySaved: ok };
+  // 特定できない（rkanri にはログイン済み。画面でエラー表示する。ユーザーID の手動入力は廃止）
+  return { error: 'notfound' };
 }
 
 // ブラウザ起点ログイン: SSO ログイン用ウィンドウ（persist:rkanri）を開き、ログイン完了を待つ。
@@ -572,8 +548,7 @@ function openLoginWindow() {
 // POST /api/login: 対話ログインでメールを確実に捕捉するため一旦セッションを消してから開く。
 // - 捕捉メール（capturedEmail）は消す: 今回のログインで捕捉できなかった場合に、前回ログインの
 //   メールで照合して別人と確定してしまうのを防ぐため（正しさに必要）。
-// - 永続化 identity は消さない: 手動ユーザーID 利用者が毎回入力し直しになるのを防ぎ、ログインを
-//   中断しても本人情報が失われないようにする。アカウント切替時の破棄は /api/logout（再認証）が担う。
+// - 永続化 identity は消さない: ログインを中断しても本人情報が失われないようにする。アカウント切替時の破棄は /api/logout（再認証）が担う。
 // - 多重実行防止: 二度押しで進行中ログインのセッションを消したり窓を2枚開いたりしないよう、
 //   進行中なら既存のログイン窓を前面に出して同じ Promise を返す（silentSsoWarmup と同じ方式）。
 // - サーバー障害（4xx/5xx・通信エラー）のときはセッションを消さずに { error: 'server', message } を返す。
@@ -741,16 +716,6 @@ function startLocalServer() {
           return sendLocalJson(res, await getUpdateInfoCached());
         if (req.method === 'POST' && action === 'login')
           return sendLocalJson(res, await handleBrowserLogin());
-        if (req.method === 'POST' && action === 'manual-login') {
-          const body = await readLocalBody(req);
-          let uid = '';
-          try {
-            uid = (JSON.parse(body || '{}').userId || '').toString();
-          } catch (e) {
-            uid = '';
-          }
-          return sendLocalJson(res, await handleManualLogin(uid));
-        }
         if (req.method === 'POST' && action === 'logout') {
           await handleBrowserLogout();
           return sendLocalJson(res, { ok: true });

@@ -12,7 +12,10 @@ window.RELEASE_NOTES = [
   {
     version: '0.1.27',
     date: '2026-12-02',
-    items: [{ type: 'fix', text: '名称4が未登録の人もログインできるように修正' }]
+    items: [
+      { type: 'improve', text: 'ユーザーIDの入力なしで担当者を自動で判定' },
+      { type: 'fix', text: '名称4が未登録の人もログインできるように修正' }
+    ]
   },
   {
     version: '0.1.26',
