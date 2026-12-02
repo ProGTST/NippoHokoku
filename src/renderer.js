@@ -133,6 +133,7 @@ let formSnapshot = null; // 登録モーダルを開いた時点の値（リセ�
 let copyMode = false; // コピー登録中（編集モードでコピー押下→新規化した状態）
 let viewOnly = false; // 参照のみモード（他担当者を参照許可のみで閲覧。編集系 UI を隠す）
 let pendingTantoRow = null; // 担当変更で選択中の担当者行（許可確認モーダルで確定/中断する）
+let authMethod = 'sso'; // 認証画面の状態（'sso'＝自動で担当者を特定 / 'manual'＝ユーザーID・担当者コードの手動入力中）
 let loginTanto = null; // ログイン担当者（本人自動セットの結果。再読込でここへ戻す）
 let pendingListReload = false; // webview 再読込の完了後、アプリ画面で一覧を取り直すフラグ
 let currentNippoList = []; // 現在表示中（フィルタ適用後）の日報一覧（一括操作用）
@@ -328,13 +329,16 @@ if (!IS_BROWSER) {
   rk.addEventListener('dom-ready', () => {
     webReady = true;
     // 対象ページに戻ってきた（＝ログイン完了想定）ら、自動でアプリ表示を試行。
-    if (document.body.classList.contains('auth') && isTargetUrl()) tryEnter(true);
+    // 手動入力中は自動で試さず、入力を待つ（入力途中の画面を乱さない）。
+    if (document.body.classList.contains('auth') && isTargetUrl() && authMethod === 'sso')
+      tryEnter(true);
   });
   // 読み込みが本当に止まった時に緑化（SSO は複数回リダイレクトするため did-stop-loading で判定）
   rk.addEventListener('did-stop-loading', () => {
     webReady = true;
     setConn('ok', isTargetUrl() ? '接続OK' : '読込完了');
-    if (document.body.classList.contains('auth') && isTargetUrl()) tryEnter(true);
+    if (document.body.classList.contains('auth') && isTargetUrl() && authMethod === 'sso')
+      tryEnter(true);
     // アプリ画面のまま webview が対象外 URL（SSO ログイン画面等）で止まった
     // （セッション切れの状態で「↻ 再読込」した等）→ 認証画面へ戻す。アプリ画面のまま操作
     // させると、API がログイン画面のオリジンで実行され日報データが rkanri 以外へ送られるため。
@@ -402,6 +406,7 @@ function showAuth() {
   setConn('warn', '認証待ち');
   hideMask();
   clearLoginError();
+  applyAuthMethod(); // 手動入力中なら入力パネルの表示を復元
   updateHeaderTitle();
 }
 function enterApp() {
@@ -499,13 +504,13 @@ async function tryEnter(silent) {
   enterInFlight = true;
   showMask(); // 取得〜切替の間、既存システム画面を隠す
   try {
-    // 本人特定（楽々販売のページに書き込まれた本人の担当者を読み取る）。
+    // 本人特定（楽々販売のページの担当者 → 保存済みの担当者 → 手動入力）。
     const id = await resolveLoginTanto();
     if (id.error) {
       hideMask();
-      // 担当者を特定できなかった（楽々販売のページから読み取れない）。ログイン切れで画面を読み込み
-      // 直して自動ログイン中（handleLoginRequired が webReady を落とす）は、文言を出さない。
-      if (webReady) showLoginError(TANTO_UNKNOWN_MSG);
+      // 自動で特定できなかった → ユーザーID／担当者コードの手動入力へ。ログイン切れで画面を
+      // 読み込み直して自動ログイン中（handleLoginRequired が webReady を落とす）は切り替えない。
+      if (webReady) showManualAuth();
       return;
     }
 
@@ -531,6 +536,7 @@ async function enterWithTanto(code, name) {
   if (seq !== listSeq || getVal('tanto') !== code) return false; // 後から別の取得・担当変更があった
   if (r && Array.isArray(r.data)) {
     clearLoginError();
+    setAuthMethod('sso'); // 手動入力パネルを閉じる
     if (IS_BROWSER) setConn('ok', '接続OK');
     enterApp();
     showNippoList(r.data);
@@ -540,16 +546,70 @@ async function enterWithTanto(code, name) {
   return false;
 }
 
-// ログイン中ユーザー本人の担当者を確定する。
-// 楽々販売（rkanri）はログインした人の担当者を自前で判定し、日報入力ページの初期データ
-// （tanto / tantoName）に入れて返す（2026-12-02 確認。担当者マスタの名称4 が空欄の人でも本人の
-// コードが入る）。この楽々販売の判定結果だけを使う（名称4 照合・ログインメールの捕捉・本人情報の
-// 保存・ユーザーID の手動入力は廃止。名称4 は担当者マスタの必須項目ではないため）。
-// 返り値: { code, name }／読み取れなければ { error: 'notfound' }（認証画面にエラーを表示する）。
-/** @returns {Promise<{ code: string, name: string, error?: undefined } | { error: 'notfound', code?: undefined, name?: undefined }>} */
+// ログイン中ユーザー本人の担当者を確定する。次の順に試す。
+// ① 楽々販売（rkanri）が日報入力ページに書き込んだ本人の担当者（tanto / tantoName）。rkanri はログイン
+//    した人の担当者を自前で判定してページに入れて返す（2026-12-02 確認。名称4 が空欄の人でも入る）。
+//    見つかったら保存し、次に読み取れない場合に②で使えるようにする。
+// ② 保存済みの担当者（一度確定した担当者コード）。担当者マスタは引き直さず、そのまま使う。
+// ③ どちらも無ければ { error: 'manual' }（ユーザーID／担当者コードの手動入力へ。submitManualId）。
+/** @returns {Promise<{ code: string, name: string, error?: undefined } | { error: 'manual', code?: undefined, name?: undefined }>} */
 async function resolveLoginTanto() {
+  const saved = await getSavedIdentity();
   const page = await readPageTanto();
-  return page || { error: 'notfound' };
+  if (page) {
+    await persistIdentity(page, saved && saved.code === page.code ? saved.userId : '');
+    return page;
+  }
+  if (saved) return { code: saved.code, name: saved.name || '' };
+  return { error: 'manual' };
+}
+
+// 保存した担当者 { code, name, userId? } を安全に読む（無ければ null）。読込失敗はログに残して null。
+async function getSavedIdentity() {
+  try {
+    const v = await window.appApi?.getIdentity?.();
+    return v && /^P-\d{6}$/i.test(String(v.code || '')) ? v : null;
+  } catch (e) {
+    console.error('[nippo] 保存した担当者の読込に失敗:', (e && e.message) || e);
+    return null;
+  }
+}
+// 確定した担当者を保存する（デスクトップ版。ブラウザ版はサーバー側で保存する）。
+// 保存の失敗は今回のログインを止めないが、次回は手動入力が必要になり得るため利用者に知らせる。
+async function persistIdentity(hit, userId) {
+  if (!window.appApi?.setIdentity) return;
+  let ok = false;
+  try {
+    ok = await window.appApi.setIdentity({ code: hit.code, name: hit.name, userId: userId || '' });
+  } catch (e) {
+    console.error('[nippo] 担当者の保存に失敗:', (e && e.message) || e);
+  }
+  if (!ok) notifyIdentityNotSaved();
+}
+function notifyIdentityNotSaved() {
+  console.error('[nippo] 担当者を保存できませんでした（identity.json）');
+  toast('担当者を保存できませんでした。次回もユーザーIDの入力が必要になる場合があります。', 'ng');
+}
+// ブラウザ版: ローカルサーバーが担当者の保存に失敗した（identitySaved=false）ら知らせる。
+function warnIdentityNotSaved(who) {
+  if (who && who.identitySaved === false) notifyIdentityNotSaved();
+}
+// 担当者マスタ全件から、入力値と「名称4（ユーザーID）」または「担当者コード（key）」が一致する担当者を探す
+// （大文字小文字・前後の空白は無視。main.js の findTantoByInput と同じ判定）。
+// 返り値: { code, name }（該当あり）/ null（該当なし）/ { error: 'api' }（マスタ取得失敗）。
+async function lookupTantoByInput(input) {
+  const v = String(input || '')
+    .trim()
+    .toLowerCase();
+  if (!v) return null;
+  const r = await callApi('getTantoList', { svalue: '' }, '担当者の確認', true);
+  if (!r || !Array.isArray(r.data)) return { error: 'api' };
+  const norm = (x) =>
+    String(x || '')
+      .trim()
+      .toLowerCase();
+  const hit = r.data.find((x) => norm(x['名称4']) === v || norm(x.key) === v);
+  return hit ? { code: hit.key, name: hit['名称1'] || '' } : null;
 }
 
 // 認証画面のエラー表示（メッセージに <br> を含むため innerHTML で描画）。
@@ -573,10 +633,94 @@ function clearLoginError() {
   el.classList.add('hidden');
 }
 
-// ログインした担当者を特定できなかった時の文言（楽々販売のページから読み取れない場合。
-// 楽々販売の画面の変更・読み込み途中などが考えられる）。
-const TANTO_UNKNOWN_MSG =
-  'ログインした担当者を特定できませんでした。<br>「↻ 再読込」を押してもう一度お試しください。解決しない場合は管理者にお問い合わせください。';
+// 手動入力の説明文（担当者を自動で特定できなかった時に表示）。
+const MANUAL_MSG =
+  '担当者を自動で特定できませんでした。ユーザーID または担当者コードを入力して「再認証」を押してください。';
+// 入力したユーザーID／担当者コードに該当する担当者がいなかった時の文言。
+const NO_TANTO_MSG =
+  '入力したユーザーID・担当者コードに該当する担当者がいません。<br>入力内容を確認するか、上長・管理者にお問い合わせください。';
+// 担当者マスタの取得自体に失敗した時の文言（該当なしとは区別する）。
+const API_FAIL_MSG =
+  '担当者情報の取得に失敗しました。<br>通信状態を確認して、しばらくしてから再度お試しください。';
+
+// ---- 手動入力パネル（ユーザーID／担当者コード） -------------------------------------
+// authMethod（'sso'/'manual'）を画面へ反映する。manual のときだけ手動入力パネルを表示する
+// （CSS 側で webview をオフスクリーンに退避し、白背景の中央パネルにする）。
+function applyAuthMethod() {
+  const manual = authMethod === 'manual';
+  document.documentElement.classList.toggle('authmethod-manual', manual);
+  const box = $('manualAuth');
+  if (box) box.classList.toggle('hidden', !manual);
+}
+function setAuthMethod(method) {
+  const prevManual = authMethod === 'manual';
+  authMethod = method === 'manual' ? 'manual' : 'sso';
+  if (authMethod === 'manual') {
+    const msg = $('manualAuthMsg');
+    if (msg) msg.textContent = MANUAL_MSG;
+  }
+  clearLoginError();
+  applyAuthMethod();
+  // 既に手動表示中（自動再試行の重複呼び出し等）なら入力途中を乱さない。
+  if (authMethod === 'manual' && !prevManual) {
+    const inp = $('manualUserId');
+    if (inp) {
+      inp.focus();
+      inp.select?.();
+    }
+  }
+}
+function showManualAuth() {
+  setAuthMethod('manual');
+}
+
+// 手動入力したユーザーID／担当者コードで担当者を確定する。担当者マスタの名称4 または担当者コードと
+// 照合し、見つかったら担当者コード・担当者名・入力値を保存して（次回以降は保存した担当者コードを
+// すぐに使う）アプリ画面へ。該当なしはエラーを表示する（入力欄は残して再入力可能）。
+async function submitManualId() {
+  const uid = getVal('manualUserId').trim();
+  if (!uid) {
+    toast('ユーザーID または担当者コードを入力してください', 'ng');
+    return;
+  }
+  if (IS_BROWSER) {
+    // ブラウザ版: 照合・保存はサーバー側で行う
+    let who;
+    try {
+      who = await apiPost('/api/manual-login', { userId: uid });
+    } catch (e) {
+      reportBrowserApiError(e);
+      return;
+    }
+    if (who && who.code) {
+      await enterWithTanto(who.code, who.name || '');
+      warnIdentityNotSaved(who);
+      return;
+    }
+    if (who && who.error === 'login') {
+      toast('ログインが必要です。「SSO認証」からログインしてください。', 'ng');
+      return;
+    }
+    if (who && who.error === 'server') {
+      showBrowserServerError(who);
+      return;
+    }
+    showLoginError(NO_TANTO_MSG);
+    return;
+  }
+  const hit = await lookupTantoByInput(uid);
+  if (hit && 'error' in hit) {
+    showLoginError(API_FAIL_MSG);
+    return;
+  }
+  if (!hit) {
+    showLoginError(NO_TANTO_MSG);
+    return;
+  }
+  await persistIdentity(hit, uid);
+  const ok = await enterWithTanto(hit.code, hit.name);
+  if (!ok) hideMask();
+}
 
 // ---- ブラウザ表示版の認証フロー -------------------------------------------
 // 起動時: /api/whoami で本人を確認 → 確定していれば一覧へ、未ログインならログインボタン表示。
@@ -661,6 +805,7 @@ function showBrowserServerError(who) {
 async function browserHandleWhoami(who) {
   if (who && who.code) {
     await enterWithTanto(who.code, who.name || '');
+    warnIdentityNotSaved(who);
     return;
   }
   // 日報システム（rkanri）の障害（4xx/5xx・通信エラー等）。未ログインとは区別し、
@@ -669,10 +814,10 @@ async function browserHandleWhoami(who) {
     showBrowserServerError(who);
     return;
   }
-  // ログインはできたが担当者を特定できなかった（楽々販売のページから読み取れない）
-  if (who && who.error === 'notfound') {
-    setConn('warn', '担当者を特定できません');
-    showLoginError(TANTO_UNKNOWN_MSG);
+  // ログインはできたが担当者を自動で特定できなかった → ユーザーID／担当者コードの手動入力へ
+  if (who && who.error === 'manual') {
+    setConn('warn', '担当者の入力待ち');
+    showManualAuth();
     return;
   }
   // 'login'（rkanri 未ログイン）: 認証画面のままログインボタンを表示（CSS）
@@ -3928,6 +4073,14 @@ function wire() {
 
   // 認証画面
   $('btnEnterApp').addEventListener('click', () => tryEnter(false));
+  // ユーザーID／担当者コードの手動入力（ボタン／Enter どちらでも実行）
+  $('btnManualAuth').addEventListener('click', () => submitManualId());
+  $('manualUserId').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      submitManualId();
+    }
+  });
   const btnBrowserLogin = $('btnBrowserLogin');
   if (btnBrowserLogin) btnBrowserLogin.addEventListener('click', () => browserLogin());
   $('btnReload').addEventListener('click', () => {
@@ -4108,6 +4261,7 @@ function wire() {
 
 // ⑥ 再認証: セッションを消去し、Microsoft SSO のログイン画面から入り直す。
 async function reauth() {
+  setAuthMethod('sso'); // 手動入力中の状態を解除（次回ログインで担当者を取り直す）
   // ブラウザ表示版: ローカルサーバー経由でログアウトし、認証画面（ログインボタン）へ戻す
   if (IS_BROWSER) {
     try {

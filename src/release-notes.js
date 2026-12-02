@@ -10,6 +10,15 @@
 // renderer.js から参照できるよう window に公開する（型は types/globals.d.ts の Window.RELEASE_NOTES）。
 window.RELEASE_NOTES = [
   {
+    version: '0.1.28',
+    date: '2026-12-02',
+    items: [
+      { type: 'improve', text: '担当者を自動で判定できないときはIDで指定可能に' },
+      { type: 'improve', text: 'ユーザーIDのほか担当者コードでも指定できるように' },
+      { type: 'improve', text: '一度指定した担当者を次回から自動で表示' }
+    ]
+  },
+  {
     version: '0.1.27',
     date: '2026-12-02',
     items: [

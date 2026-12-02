@@ -68,7 +68,31 @@
         「SSO認証」を押すと Microsoft SSO
         のログイン画面が開きます。ログイン後、この画面に日報一覧が表示されます。
       </div>
+      <!-- 手動入力の案内（ログインはできたが担当者を特定できなかった時に表示） -->
+      <div class="web-hint manual-hint">
+        ログインできましたが、担当者を特定できませんでした。<br />
+        ユーザーID または担当者コードを入力して「再認証」を押してください。
+      </div>
       <div id="authError" class="auth-error hidden"></div>
+      <!-- ユーザーID／担当者コードの手動入力（担当者を自動で特定できなかった時のフォールバック）。
+           入力値を担当者マスタの名称4（ユーザーID）または担当者コード（key）と照合し、見つかった担当者を
+           保存して次回から自動で使う -->
+      <div id="manualAuth" class="manual-auth hidden">
+        <img class="manual-auth-icon" src="icon.png" alt="" />
+        <div id="manualAuthMsg" class="manual-auth-msg">
+          担当者を自動で特定できませんでした。ユーザーID または担当者コードを入力してください。
+        </div>
+        <div class="manual-auth-row">
+          <input
+            id="manualUserId"
+            type="text"
+            placeholder="ユーザーID／担当者コード（例: tanakat / P-000123）"
+            autocomplete="off"
+            spellcheck="false"
+          />
+          <button id="btnManualAuth" class="primary">再認証</button>
+        </div>
+      </div>
       <webview
         id="rk"
         src="https://rkanri.genech.co.jp/kanri/nippo"

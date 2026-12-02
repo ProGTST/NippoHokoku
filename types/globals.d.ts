@@ -18,6 +18,9 @@ declare global {
       // 現在のバージョン（main の app.getVersion()）
       getVersion: () => Promise<string>;
       clearSession: () => Promise<boolean>;
+      // 保存した担当者（無ければ null）。userId は手動入力で確定したときの入力値（ユーザーID／担当者コード）。
+      getIdentity: () => Promise<{ code: string; name?: string; userId?: string } | null>;
+      setIdentity: (obj: { code: string; name: string; userId?: string }) => Promise<boolean>;
       checkUpdate: () => Promise<{
         available: boolean;
         current: string;

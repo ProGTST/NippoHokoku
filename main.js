@@ -59,17 +59,66 @@ let browserLoginInFlight = null; // ブラウザ起点ログインの多重実�
 
 let mainWindow = null;
 let autoUpdater = null; // 遅延初期化（app 準備後に一度だけ生成）
-// ---- 旧仕様の本人情報（userData/identity.json）の後片付け -----------------------
-// v0.1.26 までは、名称4 照合のためにログインメール・担当者コード・ユーザーID を identity.json に
-// 保存していた。v0.1.27 で担当者は楽々販売のページから判定する方式に一本化し不要になったため、
-// 起動時に残っていれば削除する（使わない個人情報を端末に残さない）。
-function removeLegacyIdentityFile() {
+// ---- 本人（ログイン担当者）の保存（userData/identity.json） ----------------------
+// 一度確定した担当者（担当者コード＝担当者マスタの主キー key・担当者名・確定に使ったユーザーID）を保存し、
+// 楽々販売のページから担当者を読み取れない場合に、次回以降その担当者コードをすぐに使う。
+// 形式: { code, name, userId? }（v0.1.26 までのファイルにある email は読み捨てる）。
+function identityPath() {
+  return path.join(app.getPath('userData'), 'identity.json');
+}
+// 読めなければ null。失敗は動作継続を優先するがログには残す（未作成＝ENOENT は正常系なので出さない）。
+function readIdentity() {
   try {
-    fs.unlinkSync(path.join(app.getPath('userData'), 'identity.json'));
+    const v = JSON.parse(fs.readFileSync(identityPath(), 'utf8'));
+    return v && /^P-\d{6}$/i.test(String(v.code || '')) ? v : null;
   } catch (e) {
     if (!(e && /** @type {any} */ (e).code === 'ENOENT'))
-      console.error('[nippo] 旧本人情報（identity.json）の削除に失敗:', (e && e.message) || e);
+      console.error('[nippo] identity read failed:', (e && e.message) || e);
+    return null;
   }
+}
+// 書き込み途中のクラッシュで壊れないよう、一時ファイルへ書いてから rename で置き換える。成否を返す。
+function writeIdentity(obj) {
+  const dest = identityPath();
+  const tmp = dest + '.tmp';
+  try {
+    fs.writeFileSync(
+      tmp,
+      JSON.stringify({ code: obj.code, name: obj.name || '', userId: obj.userId || '' })
+    );
+    fs.renameSync(tmp, dest);
+    return true;
+  } catch (e) {
+    console.error('[nippo] identity write failed:', (e && e.message) || e);
+    try {
+      fs.unlinkSync(tmp);
+    } catch (e2) {
+      /* 一時ファイルが無ければ何もしない */
+    }
+    return false;
+  }
+}
+function clearIdentity() {
+  try {
+    fs.unlinkSync(identityPath());
+  } catch (e) {
+    // 無ければ何もしない（それ以外の失敗はログに残す）
+    if (!(e && /** @type {any} */ (e).code === 'ENOENT'))
+      console.error('[nippo] identity clear failed:', (e && e.message) || e);
+  }
+}
+// 担当者マスタ全件から、入力値と「名称4（ユーザーID）」または「担当者コード（key）」が一致する担当者を探す
+// （大文字小文字・前後の空白は無視）。renderer の lookupTantoByInput と同じ判定。見つからなければ null。
+function findTantoByInput(list, input) {
+  const v = String(input || '')
+    .trim()
+    .toLowerCase();
+  if (!v) return null;
+  const norm = (x) =>
+    String(x || '')
+      .trim()
+      .toLowerCase();
+  return list.find((r) => norm(r['名称4']) === v || norm(r.key) === v) || null;
 }
 
 // ---- ブラウザ表示モード: rkanri への proxy（persist:rkanri の Cookie/XSRF 付与）----
@@ -357,10 +406,12 @@ function fetchPageTanto() {
   });
 }
 
-// ブラウザ表示モードの本人特定（renderer の resolveLoginTanto と同じ）。楽々販売が日報入力ページに
-// 書き込んだ本人の担当者だけを使う（名称4 照合・ログインメールの捕捉・本人情報の保存は廃止）。
-// 返り値: 成功 { code, name }／未ログイン { error: 'login' }／特定できない { error: 'notfound' }／
+// ブラウザ表示モードの本人特定（renderer の resolveLoginTanto と同じ順番）。
+// ①楽々販売が日報入力ページに書き込んだ本人の担当者 → ②保存済みの担当者（identity.json）
+// → ③手動入力（ユーザーID／担当者コード。POST /api/manual-login）へ誘導。
+// 返り値: 成功 { code, name, identitySaved? }／未ログイン { error: 'login' }／手動入力へ { error: 'manual' }／
 //         サーバー障害 { error: 'server', message }（画面でエラー表示する。対話ログインへは進めない）。
+// identitySaved=false は identity.json の保存失敗（画面で利用者に知らせる）。
 async function resolveWhoami() {
   // セッション切れならサイレント SSO で復帰を試みる（デスクトップ版の自動認証と同等）。
   // セッションの確認には担当者一覧の取得（proxyGetTantoList）を使う。
@@ -370,9 +421,39 @@ async function resolveWhoami() {
     return { error: 'server', message: r.message };
   }
   if (!r.list) return { error: 'login' }; // rkanri 未ログイン（要 対話ログイン）
+  const saved = readIdentity();
+  // ① 楽々販売のページの担当者（見つかったら保存して、次に読み取れない場合に使えるようにする）
   const page = await fetchPageTanto();
-  // 読み取れなければ特定できない（rkanri にはログイン済み。画面でエラー表示する）
-  return page ? { code: page.code, name: page.name } : { error: 'notfound' };
+  if (page) {
+    const ok = writeIdentity({
+      code: page.code,
+      name: page.name,
+      userId: saved && saved.code === page.code ? saved.userId : ''
+    });
+    return { code: page.code, name: page.name, identitySaved: ok };
+  }
+  // ② 保存済みの担当者コード（一度確定した担当者）をそのまま使う
+  if (saved) return { code: saved.code, name: saved.name || '' };
+  // ③ 手動入力へ（rkanri にはログイン済み）
+  return { error: 'manual' };
+}
+
+// 手動入力したユーザーID／担当者コードで担当者を確定する（担当者マスタの名称4 または担当者コードと照合）。
+// 見つかったら担当者コード・担当者名・入力値を保存し（次回以降は保存した担当者コードをすぐに使う）、
+// { code, name, identitySaved } を返す。該当なしは { error: 'notfound' }、rkanri 未ログインは
+// { error: 'login' }、サーバー障害は { error: 'server', message }。
+async function handleManualLogin(input) {
+  const r = await ensureRkanriSession();
+  if (r.error === 'server') {
+    console.error('[nippo] manual-login: 担当者一覧を取得できません:', r.message);
+    return { error: 'server', message: r.message };
+  }
+  if (!r.list) return { error: 'login' };
+  const hit = findTantoByInput(r.list, input);
+  if (!hit) return { error: 'notfound' };
+  const id = { code: hit.key, name: hit['名称1'] || '', userId: String(input).trim() };
+  const ok = writeIdentity(id);
+  return { code: id.code, name: id.name, identitySaved: ok };
 }
 
 // ブラウザ起点ログイン: SSO ログイン用ウィンドウ（persist:rkanri）を開き、ログイン完了を待つ。
@@ -470,9 +551,10 @@ function handleBrowserLogin() {
   return p;
 }
 
-// POST /api/logout: セッションを破棄する（別アカウントへの切替に対応）。
+// POST /api/logout: セッションと保存した担当者を破棄する（別アカウントへの切替に対応）。
 async function handleBrowserLogout() {
   await clearRkanriSession();
+  clearIdentity();
 }
 
 // ---- ブラウザ表示モード: ローカル HTTP サーバー（127.0.0.1 限定） -----------
@@ -596,6 +678,16 @@ function startLocalServer() {
           return sendLocalJson(res, await getUpdateInfoCached());
         if (req.method === 'POST' && action === 'login')
           return sendLocalJson(res, await handleBrowserLogin());
+        if (req.method === 'POST' && action === 'manual-login') {
+          const body = await readLocalBody(req);
+          let uid = '';
+          try {
+            uid = (JSON.parse(body || '{}').userId || '').toString();
+          } catch (e) {
+            uid = '';
+          }
+          return sendLocalJson(res, await handleManualLogin(uid));
+        }
         if (req.method === 'POST' && action === 'logout') {
           await handleBrowserLogout();
           return sendLocalJson(res, { ok: true });
@@ -1008,8 +1100,13 @@ function createWindow() {
 // 再読込で Microsoft SSO のログイン画面から入り直せるようにする（別アカウントへの切替に対応）。
 ipcMain.handle('clear-session', async () => {
   await clearRkanriSession();
+  clearIdentity(); // 保存した担当者も破棄（別アカウントで入り直したとき前の担当者を使わない）
   return true;
 });
+
+// ---- 保存した担当者（identity.json）の IPC（renderer から利用） ------------------
+ipcMain.handle('get-identity', () => readIdentity());
+ipcMain.handle('set-identity', (_e, obj) => writeIdentity(obj));
 
 // 現在のバージョン（フッター表示用。版数は package.json を正とし preload に持たない）。
 ipcMain.handle('get-version', () => app.getVersion());
@@ -1169,7 +1266,6 @@ if (!gotSingleInstanceLock) {
   app.on('second-instance', () => showDesktop());
 
   app.whenReady().then(() => {
-    removeLegacyIdentityFile(); // 旧仕様の本人情報（identity.json）が残っていれば削除
     startLocalServer(); // ブラウザ表示モード用ローカルサーバー（http://nippo.local）
     setupTray(); // トレイ常駐
     setupAutostart(); // ログイン時自動起動（--tray でバックグラウンド起動）

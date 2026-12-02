@@ -11,6 +11,9 @@ contextBridge.exposeInMainWorld('appApi', {
   // 現在のバージョン（app.getVersion()＝package.json の version）
   getVersion: () => ipcRenderer.invoke('get-version'),
   clearSession: () => ipcRenderer.invoke('clear-session'),
+  // 保存した担当者（一度確定した担当者コード・担当者名・確定に使ったユーザーID）
+  getIdentity: () => ipcRenderer.invoke('get-identity'),
+  setIdentity: (obj) => ipcRenderer.invoke('set-identity', obj),
   // 自動更新（GitHub Releases）
   checkUpdate: () => ipcRenderer.invoke('check-update'),
   // 成功 { ok: true }／失敗 { ok: false, error }（例外は投げない）
