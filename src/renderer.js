@@ -4086,8 +4086,8 @@ function wire() {
   $('btnReload').addEventListener('click', () => {
     // ブラウザ表示版は webview を持たないため、ログイン担当者に戻して（参照のみも解除）一覧を取り直す
     // （デスクトップ版と同じく「↻ 再読込」でログイン担当者へ戻る仕様にそろえる）
-    // 認証画面（担当者を特定できなかった等）では、本人の確認（/api/whoami）をやり直す
-    // （案内文「↻ 再読込を押してもう一度お試しください」をデスクトップ版と同じ操作で済ませるため）。
+    // 認証画面（手動入力中など）では、本人の確認（/api/whoami）をやり直す
+    // （楽々販売のページから担当者を読み取れるようになっていれば、そのまま日報一覧に入れる）。
     if (IS_BROWSER) {
       if (document.body.classList.contains('app')) {
         restoreLoginTanto();
@@ -4100,6 +4100,9 @@ function wire() {
       return;
     }
     webReady = false;
+    // 認証画面で手動入力中なら手動入力を解除し、読み込み完了時の自動判定（楽々販売のページ → 保存した
+    // 担当者）をやり直す。特定できなければ tryEnter が再び手動入力パネルを出す。
+    if (document.body.classList.contains('auth') && authMethod === 'manual') setAuthMethod('sso');
     // 再読込では日報一覧の担当者をログイン担当者に戻す
     restoreLoginTanto();
     if (document.body.classList.contains('app')) pendingListReload = true;
