@@ -20,7 +20,7 @@ contextBridge.exposeInMainWorld('appApi', {
   startUpdate: () => ipcRenderer.invoke('start-update'),
   quitAndInstall: () => ipcRenderer.invoke('quit-and-install'),
   // 更新状態の通知購読。返り値の関数で解除できる。
-  // state='error' には phase（'check'＝更新確認中／'download'＝ダウンロード中）が付く。
+  // state='error' には phase（'check'＝更新確認中／'download'＝ダウンロード中／'install'＝更新の適用中）が付く。
   onUpdateStatus: (cb) => {
     const listener = (_e, data) => cb(data);
     ipcRenderer.on('update-status', listener);

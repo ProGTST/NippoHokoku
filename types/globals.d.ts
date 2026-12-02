@@ -34,7 +34,7 @@ declare global {
       onUpdateStatus: (
         cb: (data: {
           state: 'available' | 'none' | 'downloading' | 'downloaded' | 'error';
-          // state='error' のときだけ付く: 更新確認中（'check'）かダウンロード中（'download'）か
+          // state='error' のときだけ付く: 更新確認中（'check'）／ダウンロード中（'download'）／更新の適用中（'install'）
           phase?: 'check' | 'download' | 'install';
           version?: string;
           percent?: number;

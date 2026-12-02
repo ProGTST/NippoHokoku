@@ -511,8 +511,8 @@ function openLoginWindow() {
   });
 }
 
-// POST /api/login: 一旦セッションを消してから SSO ログイン用ウィンドウを開く（サイレント SSO で
-// 復帰できなかったときの対話ログイン。別のアカウントでも入り直せるようにする）。
+// POST /api/login: 一旦セッションと保存した担当者を消してから SSO ログイン用ウィンドウを開く
+// （サイレント SSO で復帰できなかったときの対話ログイン。別のアカウントでも入り直せるようにする）。
 // - 多重実行防止: 二度押しで進行中ログインのセッションを消したり窓を2枚開いたりしないよう、
 //   進行中なら既存のログイン窓を前面に出して同じ Promise を返す（silentSsoWarmup と同じ方式）。
 // - サーバー障害（4xx/5xx・通信エラー）のときはセッションを消さずに { error: 'server', message } を返す。
@@ -538,6 +538,9 @@ function handleBrowserLogin() {
       return { error: 'server', message: pre.message };
     }
     await clearRkanriSession();
+    // 別のアカウントで入り直す場合に、前の人の保存した担当者を使わないよう一緒に破棄する
+    // （デスクトップ版の再認証 clear-session と同じ。保存した担当者はアカウントに紐づかないため）。
+    clearIdentity();
     const r = await openLoginWindow();
     if (r.error === 'server') return { error: 'server', message: r.message };
     if (!r.ok) return { error: 'login' };
