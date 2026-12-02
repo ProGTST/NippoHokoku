@@ -473,15 +473,13 @@ const PAGE_TANTO_PROBE = `(() => {
   }
   return null;
 })()`;
-// 読み取れたら { code, name }、読み取れなければ null（名称4 照合へ進む）。
+// 読み取れたら { code, name }、読み取れなければ null（担当者を特定できない）。
 async function readPageTanto() {
   if (IS_BROWSER || !isTargetUrl()) return null;
   try {
     const r = await rk.executeJavaScript(PAGE_TANTO_PROBE);
     if (r && /^P-\d{6}$/.test(String(r.code || ''))) return { code: r.code, name: r.name || '' };
-    console.error(
-      '[nippo] 楽々販売のページから担当者を読み取れませんでした（名称4 照合で判定します）'
-    );
+    console.error('[nippo] 楽々販売のページから担当者を読み取れませんでした');
   } catch (e) {
     console.error('[nippo] 楽々販売のページの読み取りに失敗:', (e && e.message) || e);
   }
@@ -501,19 +499,13 @@ async function tryEnter(silent) {
   enterInFlight = true;
   showMask(); // 取得〜切替の間、既存システム画面を隠す
   try {
-    // 本人特定（楽々販売のページの担当者 → 読み取れなければ名称4 照合）。
+    // 本人特定（楽々販売のページに書き込まれた本人の担当者を読み取る）。
     const id = await resolveLoginTanto();
     if (id.error) {
       hideMask();
-      if (id.error === 'api') {
-        // 担当者マスタの取得失敗（通信・HTTP・業務エラー）。「特定できない」とは区別して表示する
-        // （ログイン切れの場合は callApi 内で認証画面へ戻し済み）。ログイン切れで画面を読み込み直して
-        // 自動ログイン中（handleLoginRequired が webReady を落とす）は、失敗の文言を出さない。
-        if (webReady) showLoginError(API_FAIL_MSG);
-        return;
-      }
-      // 担当者を特定できなかった（楽々販売のページから読み取れず、名称4 照合でも見つからない）
-      showLoginError(TANTO_UNKNOWN_MSG);
+      // 担当者を特定できなかった（楽々販売のページから読み取れない）。ログイン切れで画面を読み込み
+      // 直して自動ログイン中（handleLoginRequired が webReady を落とす）は、文言を出さない。
+      if (webReady) showLoginError(TANTO_UNKNOWN_MSG);
       return;
     }
 
@@ -549,127 +541,15 @@ async function enterWithTanto(code, name) {
 }
 
 // ログイン中ユーザー本人の担当者を確定する。
-// 手順: ⓪楽々販売のページに書き込まれた本人の担当者を読み取る → 読み取れたら確定。
-//       ①読み取れない場合、今回ログインのメール（@より前）で名称4 照合 → ヒットで確定。
-//       ②失敗時は永続化済みのユーザーID（前回確定値）で名称4 を再照合 → ヒットで確定。
-//       どれでも特定できなければ { error: 'notfound' }（認証画面にエラーを表示する）。
-//       ユーザーID の手動入力は廃止した（名称4 は必須項目ではなく、入力しても特定できないため）。
+// 楽々販売（rkanri）はログインした人の担当者を自前で判定し、日報入力ページの初期データ
+// （tanto / tantoName）に入れて返す（2026-12-02 確認。担当者マスタの名称4 が空欄の人でも本人の
+// コードが入る）。この楽々販売の判定結果だけを使う（名称4 照合・ログインメールの捕捉・本人情報の
+// 保存・ユーザーID の手動入力は廃止。名称4 は担当者マスタの必須項目ではないため）。
+// 返り値: { code, name }／読み取れなければ { error: 'notfound' }（認証画面にエラーを表示する）。
+/** @returns {Promise<{ code: string, name: string, error?: undefined } | { error: 'notfound', code?: undefined, name?: undefined }>} */
 async function resolveLoginTanto() {
-  // ⓪ 楽々販売（rkanri）が日報入力ページに書き込んだ本人の担当者を読み取る（最優先）。
-  //    rkanri はログインした人の担当者を自前で判定し、ページの初期データ（tanto / tantoName）に
-  //    入れて返す（2026-12-02 確認。担当者マスタの名称4 が空欄の人でも本人のコードが入る）。
-  //    名称4 照合だと名称4 が未登録の人（全 75 件中 21 件）がログインできないため、楽々販売と同じ
-  //    判定結果を使う。読み取れない場合だけ、以下の名称4 照合（①②）に進む。
   const page = await readPageTanto();
-  if (page) return page;
-
-  // 今回ログインのメール（対話ログイン時に main が捕捉。サイレントSSOでは null）
-  const email = await getCapturedEmailSafe();
-
-  // ① SSO自動照合: メールのローカル部（@ より前）＝名称4 で照合
-  if (email) {
-    const local = String(email).split('@')[0];
-    const hit = await lookupTantoByLocal(local);
-    if (hit && hit.error) return hit; // マスタ取得失敗は照合不可と区別して呼び出し側へ
-    if (hit) {
-      await persistIdentity(email, hit, local);
-      return hit;
-    }
-  }
-
-  // ② 永続化済みのユーザーID（前回確定した値）で現在のマスタを再照合。
-  //    名称4 が変わって一致しなくなった場合はここも外れる。
-  //    ただし今回のメールが取れていて、保存済みのメールと違う場合は使わない。同じ PC で別の人が
-  //    ログインした（前の人がサインアウトせずにセッション切れになった）場合に、前の人として
-  //    入ってしまうのを防ぐ（main.js の resolveWhoami と同じ基準）。保存済みメールが空の場合は
-  //    どのメールで確定したか分からないため従来どおり使う。
-  const saved = await getSavedIdentity();
-  if (saved && saved.userId && isSameLoginEmail(email, saved.email)) {
-    const hit = await lookupTantoByLocal(saved.userId);
-    if (hit && hit.error) return hit;
-    if (hit) {
-      await persistIdentity(email || saved.email || '', hit, saved.userId);
-      return hit;
-    }
-  }
-
-  // 特定できない
-  return { error: 'notfound' };
-}
-
-// 今回のメールと保存済みのメールが「同じ人」と言えるか（どちらかが空なら判断できないので true）。
-function isSameLoginEmail(email, savedEmail) {
-  if (!email || !savedEmail) return true;
-  return String(email).trim().toLowerCase() === String(savedEmail).trim().toLowerCase();
-}
-
-// 今回ログインで捕捉したメールを読む（無ければ空）。取得失敗はログに残して空として続行する。
-async function getCapturedEmailSafe() {
-  try {
-    return (await window.appApi?.getCapturedEmail?.()) || '';
-  } catch (e) {
-    console.error('[nippo] ログインメールの取得に失敗:', (e && e.message) || e);
-    return '';
-  }
-}
-
-// 本人確定情報を永続化する（次回の自動照合に userId を使う）。
-// 永続化の失敗は今回のログインを止めない（致命ではない）が、楽々販売のページから読み取れない
-// 場合の予備（②の再照合）が使えなくなるため、利用者に知らせてログにも残す。
-async function persistIdentity(email, hit, userId) {
-  if (!window.appApi?.setIdentity) return; // ブラウザ版はサーバー側で永続化する
-  let saved = false;
-  try {
-    saved = await window.appApi.setIdentity({
-      email: email || '',
-      code: hit.code,
-      name: hit.name,
-      userId: userId || ''
-    });
-  } catch (e) {
-    console.error('[nippo] 本人情報の保存に失敗:', (e && e.message) || e);
-  }
-  if (!saved) notifyIdentityNotSaved();
-}
-// 本人情報（identity.json）を保存できなかったことを利用者とログに示す。
-function notifyIdentityNotSaved() {
-  console.error('[nippo] 本人情報を保存できませんでした（identity.json）');
-  toast('本人情報を保存できませんでした（ログインは続行します）。', 'ng');
-}
-// ブラウザ版: ローカルサーバーが本人情報の保存に失敗した（identitySaved=false）ら知らせる。
-function warnIdentityNotSaved(who) {
-  if (who && who.identitySaved === false) notifyIdentityNotSaved();
-}
-
-// 永続化した本人情報 { email, code, name, userId } を安全に読む（無ければ null）。
-// 読込失敗はログに残し、永続情報なしとして続行する。
-async function getSavedIdentity() {
-  try {
-    return (await window.appApi?.getIdentity?.()) || null;
-  } catch (e) {
-    console.error('[nippo] 本人情報の読込に失敗:', (e && e.message) || e);
-    return null;
-  }
-}
-
-// getTantoList 全件から、指定ローカル値（メールの @ より前 or 前回確定したユーザーID）＝名称4 の行を探す。
-// 返り値: { code, name }（該当あり）/ null（該当なし）/ { error: 'api' }（マスタ取得失敗）。
-// 取得失敗を「該当なし」と区別し、通信エラーで「担当者情報が存在しない」と誤表示しないようにする。
-async function lookupTantoByLocal(local) {
-  local = String(local || '')
-    .trim()
-    .toLowerCase();
-  if (!local) return null;
-  const r = await callApi('getTantoList', { svalue: '' }, '本人特定', true);
-  if (!r || !Array.isArray(r.data)) return { error: 'api' };
-  const hits = r.data.filter(
-    (x) =>
-      String(x['名称4'] || '')
-        .trim()
-        .toLowerCase() === local
-  );
-  if (!hits.length) return null;
-  return { code: hits[0].key, name: hits[0]['名称1'] || '' };
+  return page || { error: 'notfound' };
 }
 
 // 認証画面のエラー表示（メッセージに <br> を含むため innerHTML で描画）。
@@ -693,13 +573,11 @@ function clearLoginError() {
   el.classList.add('hidden');
 }
 
-// ログインした担当者を特定できなかった時の文言（楽々販売のページから読み取れず、名称4 照合でも
-// 見つからない場合。楽々販売の画面の変更・読み込み途中などが考えられる）。
+// ログインした担当者を特定できなかった時の文言（楽々販売のページから読み取れない場合。
+// 楽々販売の画面の変更・読み込み途中などが考えられる）。
 const TANTO_UNKNOWN_MSG =
   'ログインした担当者を特定できませんでした。<br>「↻ 再読込」を押してもう一度お試しください。解決しない場合は管理者にお問い合わせください。';
-// 担当者マスタの取得自体に失敗した時の文言（該当なしとは区別する）。
-const API_FAIL_MSG =
-  '担当者情報の取得に失敗しました。<br>通信状態を確認して、しばらくしてから再度お試しください。';
+
 // ---- ブラウザ表示版の認証フロー -------------------------------------------
 // 起動時: /api/whoami で本人を確認 → 確定していれば一覧へ、未ログインならログインボタン表示。
 async function browserBoot() {
@@ -775,7 +653,6 @@ function showBrowserServerError(who) {
 async function browserHandleWhoami(who) {
   if (who && who.code) {
     await enterWithTanto(who.code, who.name || '');
-    warnIdentityNotSaved(who);
     return;
   }
   // 日報システム（rkanri）の障害（4xx/5xx・通信エラー等）。未ログインとは区別し、
@@ -784,7 +661,7 @@ async function browserHandleWhoami(who) {
     showBrowserServerError(who);
     return;
   }
-  // ログインはできたが担当者を特定できなかった（楽々販売のページ・名称4 のどちらでも見つからない）
+  // ログインはできたが担当者を特定できなかった（楽々販売のページから読み取れない）
   if (who && who.error === 'notfound') {
     setConn('warn', '担当者を特定できません');
     showLoginError(TANTO_UNKNOWN_MSG);
@@ -4232,7 +4109,7 @@ async function reauth() {
   } catch (e) {
     toast('セッション消去に失敗しました: ' + ((e && e.message) || e), 'ng');
   }
-  loginTanto = null; // 次回ログインで本人を取り直す（メール→名称4 照合）
+  loginTanto = null; // 次回ログインで本人を取り直す（楽々販売のページの担当者）
   showAuth();
   webReady = false;
   // 再読込でログイン画面（対象外URL）へ遷移するまで、直前まで表示していた
@@ -4247,7 +4124,7 @@ async function reauth() {
 initSelects();
 initListFilter();
 wire();
-// ログイン担当者は本人特定（メール→名称4 照合）で確定するまで未確定。
+// ログイン担当者は本人特定（楽々販売のページの担当者）で確定するまで未確定。
 loginTanto = null;
 
 if (IS_BROWSER) {

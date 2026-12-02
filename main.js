@@ -59,75 +59,16 @@ let browserLoginInFlight = null; // ブラウザ起点ログインの多重実�
 
 let mainWindow = null;
 let autoUpdater = null; // 遅延初期化（app 準備後に一度だけ生成）
-// 直近ログインの Microsoft メール（GetCredentialType の username を捕捉。§本人特定）。
-// サイレント SSO では捕捉されないため、確定後は identity.json に永続化して補完する。
-let capturedEmail = null;
-
-// ---- 本人特定: Microsoft ログインメールの捕捉 -----------------------------
-// 認可コードフローのため id_token はクライアントに来ない。メール入力→「次へ」で飛ぶ
-// GetCredentialType の POST body（JSON の username）＝ログインメールを捕捉する。
-// username のみを持つ GetCredentialType だけを対象とし、パスワードを含む POST には触れない。
-function setupSsoEmailCapture() {
-  const ses = session.fromPartition(RK_PARTITION);
-  ses.webRequest.onBeforeRequest(
-    { urls: ['https://login.microsoftonline.com/common/GetCredentialType*'] },
-    (details, callback) => {
-      try {
-        const up = details.uploadData;
-        if (details.method === 'POST' && up && up[0] && up[0].bytes) {
-          const json = JSON.parse(up[0].bytes.toString('utf8'));
-          const u = json && json.username;
-          if (typeof u === 'string' && u.includes('@')) capturedEmail = u.trim();
-        }
-      } catch (e) {
-        // 解析失敗は無視（捕捉できないだけ。永続化 identity でフォールバック）
-      }
-      callback({ cancel: false });
-    }
-  );
-}
-
-// ---- 本人特定: 確定した担当者情報の永続化（userData/identity.json） --------
-function identityPath() {
-  return path.join(app.getPath('userData'), 'identity.json');
-}
-// 失敗時は動作継続を優先して null/false を返すが、原因追跡のためログには必ず残す
-// （未作成＝ENOENT は正常系なので出さない）。
-function readIdentity() {
+// ---- 旧仕様の本人情報（userData/identity.json）の後片付け -----------------------
+// v0.1.26 までは、名称4 照合のためにログインメール・担当者コード・ユーザーID を identity.json に
+// 保存していた。v0.1.27 で担当者は楽々販売のページから判定する方式に一本化し不要になったため、
+// 起動時に残っていれば削除する（使わない個人情報を端末に残さない）。
+function removeLegacyIdentityFile() {
   try {
-    return JSON.parse(fs.readFileSync(identityPath(), 'utf8'));
+    fs.unlinkSync(path.join(app.getPath('userData'), 'identity.json'));
   } catch (e) {
     if (!(e && /** @type {any} */ (e).code === 'ENOENT'))
-      console.error('[nippo] identity read failed:', (e && e.message) || e);
-    return null;
-  }
-}
-// 書き込み途中のクラッシュで identity.json が壊れないよう、一時ファイルへ書いてから
-// rename で置き換える（同一ディレクトリ内の rename は既存ファイルを置換する）。
-function writeIdentity(obj) {
-  const dest = identityPath();
-  const tmp = dest + '.tmp';
-  try {
-    fs.writeFileSync(tmp, JSON.stringify(obj));
-    fs.renameSync(tmp, dest);
-    return true;
-  } catch (e) {
-    console.error('[nippo] identity write failed:', (e && e.message) || e);
-    try {
-      fs.unlinkSync(tmp);
-    } catch (e2) {
-      /* 一時ファイルが無ければ何もしない */
-    }
-    return false;
-  }
-}
-function clearIdentity() {
-  try {
-    fs.unlinkSync(identityPath());
-  } catch (e) {
-    // 無ければ何もしない（それ以外の失敗はログに残す）
-    if (!(e && /** @type {any} */ (e).code === 'ENOENT'))
-      console.error('[nippo] identity clear failed:', (e && e.message) || e);
+      console.error('[nippo] 旧本人情報（identity.json）の削除に失敗:', (e && e.message) || e);
   }
 }
 
@@ -369,22 +310,6 @@ async function proxyWithWarmup(endpoint, bodyStr) {
   return { pr, data: parsed.value };
 }
 
-// getTantoList 全件から、指定ローカル値（メールの @ より前 or 前回確定したユーザーID）＝名称4 の行を探す。
-function matchTantoByLocal(list, local) {
-  local = String(local || '')
-    .trim()
-    .toLowerCase();
-  if (!local) return null;
-  return (
-    list.find(
-      (r) =>
-        String(r['名称4'] || '')
-          .trim()
-          .toLowerCase() === local
-    ) || null
-  );
-}
-
 // 楽々販売の日報入力ページの HTML から、ログインした本人の担当者を取り出す。rkanri はログイン中の
 // 利用者に合わせて、ページの初期データ（インラインスクリプトの `tanto: 'P-000184', tantoName: '…'`）を
 // サーバー側で書き込んで返す（renderer の PAGE_TANTO_PROBE と同じ判定）。取れなければ null。
@@ -419,7 +344,7 @@ function fetchPageTanto() {
           resp.statusCode === 200 ? extractPageTanto(Buffer.concat(chunks).toString('utf8')) : null;
         if (!hit)
           console.error(
-            `[nippo] 日報入力ページから担当者を読み取れませんでした（状態コード ${resp.statusCode}。名称4 照合で判定します）`
+            `[nippo] 日報入力ページから担当者を読み取れませんでした（状態コード ${resp.statusCode}）`
           );
         resolve(hit);
       });
@@ -432,62 +357,22 @@ function fetchPageTanto() {
   });
 }
 
-// ブラウザ表示モードの本人特定（renderer の resolveLoginTanto と同一ロジック）。
-// ⓪楽々販売のページの担当者 → ①メール→名称4 照合 → ②永続化 userId で名称4 再照合。
-// 返り値: 成功 { code, name, identitySaved }／未ログイン { error: 'login' }／特定できない { error: 'notfound' }／
+// ブラウザ表示モードの本人特定（renderer の resolveLoginTanto と同じ）。楽々販売が日報入力ページに
+// 書き込んだ本人の担当者だけを使う（名称4 照合・ログインメールの捕捉・本人情報の保存は廃止）。
+// 返り値: 成功 { code, name }／未ログイン { error: 'login' }／特定できない { error: 'notfound' }／
 //         サーバー障害 { error: 'server', message }（画面でエラー表示する。対話ログインへは進めない）。
-// identitySaved=false は identity.json の保存失敗（画面で利用者に知らせる）。
 async function resolveWhoami() {
   // セッション切れならサイレント SSO で復帰を試みる（デスクトップ版の自動認証と同等）。
+  // セッションの確認には担当者一覧の取得（proxyGetTantoList）を使う。
   const r = await ensureRkanriSession();
   if (r.error === 'server') {
-    console.error('[nippo] whoami: 担当者一覧を取得できません:', r.message);
+    console.error('[nippo] whoami: 日報システムに接続できません:', r.message);
     return { error: 'server', message: r.message };
   }
   if (!r.list) return { error: 'login' }; // rkanri 未ログイン（要 対話ログイン）
-  // ⓪ 楽々販売が日報入力ページに書き込んだ本人の担当者を最優先で使う（renderer の readPageTanto と同じ）。
-  //    名称4 が未登録の人もログインできるようにするため。読み取れなければ名称4 照合（①〜③）へ。
   const page = await fetchPageTanto();
-  if (page) return { code: page.code, name: page.name };
-  const list = r.list;
-  // ① SSO自動照合: 今回ログインのメール（@ より前）＝名称4
-  if (capturedEmail) {
-    const local = capturedEmail.split('@')[0];
-    const hit = matchTantoByLocal(list, local);
-    if (hit) {
-      const ok = writeIdentity({
-        email: capturedEmail,
-        code: hit.key,
-        name: hit['名称1'] || '',
-        userId: local
-      });
-      return { code: hit.key, name: hit['名称1'] || '', identitySaved: ok };
-    }
-  }
-  // ② 永続化 userId（前回確定した値）で現在のマスタを再照合
-  // 使うのは「今回のメールが取れない」「保存済み email が空（どのメールで確定したか不明）」
-  // 「今回のメールと保存済み email が同じ（大文字小文字は無視）」のいずれかの場合だけ。今回のメールが
-  // 保存済みと異なるのは、同じ PC で別人がログインした場合であり、②を使うと前の人として入って
-  // しまうため使わない（特定できない扱いにする）。
-  const saved = readIdentity();
-  const sameAccount =
-    !capturedEmail ||
-    !(saved && saved.email) ||
-    capturedEmail.trim().toLowerCase() === String(saved.email).trim().toLowerCase();
-  if (saved && saved.userId && sameAccount) {
-    const hit = matchTantoByLocal(list, saved.userId);
-    if (hit) {
-      const ok = writeIdentity({
-        email: capturedEmail || saved.email || '',
-        code: hit.key,
-        name: hit['名称1'] || '',
-        userId: saved.userId
-      });
-      return { code: hit.key, name: hit['名称1'] || '', identitySaved: ok };
-    }
-  }
-  // 特定できない（rkanri にはログイン済み。画面でエラー表示する。ユーザーID の手動入力は廃止）
-  return { error: 'notfound' };
+  // 読み取れなければ特定できない（rkanri にはログイン済み。画面でエラー表示する）
+  return page ? { code: page.code, name: page.name } : { error: 'notfound' };
 }
 
 // ブラウザ起点ログイン: SSO ログイン用ウィンドウ（persist:rkanri）を開き、ログイン完了を待つ。
@@ -545,10 +430,8 @@ function openLoginWindow() {
   });
 }
 
-// POST /api/login: 対話ログインでメールを確実に捕捉するため一旦セッションを消してから開く。
-// - 捕捉メール（capturedEmail）は消す: 今回のログインで捕捉できなかった場合に、前回ログインの
-//   メールで照合して別人と確定してしまうのを防ぐため（正しさに必要）。
-// - 永続化 identity は消さない: ログインを中断しても本人情報が失われないようにする。アカウント切替時の破棄は /api/logout（再認証）が担う。
+// POST /api/login: 一旦セッションを消してから SSO ログイン用ウィンドウを開く（サイレント SSO で
+// 復帰できなかったときの対話ログイン。別のアカウントでも入り直せるようにする）。
 // - 多重実行防止: 二度押しで進行中ログインのセッションを消したり窓を2枚開いたりしないよう、
 //   進行中なら既存のログイン窓を前面に出して同じ Promise を返す（silentSsoWarmup と同じ方式）。
 // - サーバー障害（4xx/5xx・通信エラー）のときはセッションを消さずに { error: 'server', message } を返す。
@@ -574,7 +457,6 @@ function handleBrowserLogin() {
       return { error: 'server', message: pre.message };
     }
     await clearRkanriSession();
-    capturedEmail = null;
     const r = await openLoginWindow();
     if (r.error === 'server') return { error: 'server', message: r.message };
     if (!r.ok) return { error: 'login' };
@@ -588,11 +470,9 @@ function handleBrowserLogin() {
   return p;
 }
 
-// POST /api/logout: セッションと本人情報を破棄。
+// POST /api/logout: セッションを破棄する（別アカウントへの切替に対応）。
 async function handleBrowserLogout() {
   await clearRkanriSession();
-  capturedEmail = null;
-  clearIdentity();
 }
 
 // ---- ブラウザ表示モード: ローカル HTTP サーバー（127.0.0.1 限定） -----------
@@ -1125,30 +1005,14 @@ function createWindow() {
 }
 
 // 再認証: webview パーティションのセッション（Cookie 等）を消去し、
-// 再読込で Microsoft SSO のログイン画面から入り直せるようにする。
-// あわせて本人特定の捕捉メールと永続化 identity を破棄し、別アカウントへの切替に対応する。
+// 再読込で Microsoft SSO のログイン画面から入り直せるようにする（別アカウントへの切替に対応）。
 ipcMain.handle('clear-session', async () => {
   await clearRkanriSession();
-  capturedEmail = null;
-  clearIdentity();
   return true;
 });
 
 // 現在のバージョン（フッター表示用。版数は package.json を正とし preload に持たない）。
 ipcMain.handle('get-version', () => app.getVersion());
-
-// ---- 本人特定 IPC（renderer から利用） ------------------------------------
-// 今回ログインで捕捉したメール（サイレント SSO 時は null）。
-ipcMain.handle('get-captured-email', () => capturedEmail);
-// 永続化した本人情報 {email, code, name}（無ければ null）。
-ipcMain.handle('get-identity', () => readIdentity());
-// 本人確定時に永続化。
-ipcMain.handle('set-identity', (_e, obj) => writeIdentity(obj));
-// 本人情報を破棄。
-ipcMain.handle('clear-identity', () => {
-  clearIdentity();
-  return true;
-});
 
 // ---- 自動更新（GitHub Releases / electron-updater） -----------------------
 // GitHub は稀に一時的な 5xx（503 の "Unicorn" ページ等）やネットワークエラーを返す。
@@ -1305,7 +1169,7 @@ if (!gotSingleInstanceLock) {
   app.on('second-instance', () => showDesktop());
 
   app.whenReady().then(() => {
-    setupSsoEmailCapture(); // Microsoft ログインからメールを捕捉（本人特定用）
+    removeLegacyIdentityFile(); // 旧仕様の本人情報（identity.json）が残っていれば削除
     startLocalServer(); // ブラウザ表示モード用ローカルサーバー（http://nippo.local）
     setupTray(); // トレイ常駐
     setupAutostart(); // ログイン時自動起動（--tray でバックグラウンド起動）

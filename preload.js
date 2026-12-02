@@ -11,11 +11,6 @@ contextBridge.exposeInMainWorld('appApi', {
   // 現在のバージョン（app.getVersion()＝package.json の version）
   getVersion: () => ipcRenderer.invoke('get-version'),
   clearSession: () => ipcRenderer.invoke('clear-session'),
-  // 本人特定（Microsoft ログインメール捕捉 → 名称4 照合）
-  getCapturedEmail: () => ipcRenderer.invoke('get-captured-email'),
-  getIdentity: () => ipcRenderer.invoke('get-identity'),
-  setIdentity: (obj) => ipcRenderer.invoke('set-identity', obj),
-  clearIdentity: () => ipcRenderer.invoke('clear-identity'),
   // 自動更新（GitHub Releases）
   checkUpdate: () => ipcRenderer.invoke('check-update'),
   // 成功 { ok: true }／失敗 { ok: false, error }（例外は投げない）
